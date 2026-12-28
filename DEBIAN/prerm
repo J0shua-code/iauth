@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+TI="/var/jb/usr/lib/TweakInject.dylib"
+FALLBACK="/var/jb/usr/lib/idroid-auth/TweakInject.dylib"
+
+# Remove the symlink only if it still points to our fallback (never touch ElleKit).
+if [ -L "$TI" ] && [ "$(readlink "$TI" 2>/dev/null || true)" = "$FALLBACK" ]; then
+  rm -f "$TI"
+fi
+
+exit 0

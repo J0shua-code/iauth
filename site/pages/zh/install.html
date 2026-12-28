@@ -9,7 +9,7 @@ updated: 2026-12-26
 <ul>
 <li><strong>iDroid 中的 iPhone 系统</strong>，版本为 iOS 27.2.1。iPadOS、macOS 等其他系统没有 Sileo。还没装 iDroid 的话，请先看它的<a href="https://idroid.run/zh/docs/install/">安装教程</a>。</li>
 <li><strong>比 0.12.0 更新的 iDroid。</strong>0.12.0 缺少 iAuth 依赖的三项修复，可能无法退出登录。下一个正式版发布前，可以在 iDroid 设置的<b>关于与更新</b>里打开<b>接收测试版</b>，再点<b>检查更新</b>。测试版发布前没有经过测试，而且不卸载就不能退回旧版本。</li>
-<li><strong>没有安装 ElleKit。</strong>iAuth 和 ElleKit 含有同一个文件，目前只能二选一。<a href="/zh/troubleshooting/#ellekit">详细说明</a></li>
+<li><strong>兼容 ElleKit。</strong>iAuth 将备用注入器安装在 <code>/var/jb/usr/lib/idroid-auth/TweakInject.dylib</code>，检测到 ElleKit 时会自动复用它。<a href="/zh/troubleshooting/#ellekit">详细说明</a></li>
 </ul>
 
 <h2 id="switches">打开 Sileo 和插件注入</h2>

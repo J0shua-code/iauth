@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+TI="/var/jb/usr/lib/TweakInject.dylib"
+FALLBACK="/var/jb/usr/lib/idroid-auth/TweakInject.dylib"
+
+# Install fallback symlink only when no tweak injector (e.g. ElleKit) is present.
+# Leaving it untracked by dpkg allows installing ElleKit later without file conflicts.
+if [ ! -e "$TI" ] && [ ! -L "$TI" ]; then
+  ln -s "$FALLBACK" "$TI"
+fi
+
+exit 0

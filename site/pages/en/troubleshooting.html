@@ -52,7 +52,7 @@ updated: 2026-12-26
 
 <section data-faq>
 <h2 id="ellekit">iAuth won't install together with ElleKit</h2>
-<p>Both packages contain the file <code>/var/jb/usr/lib/TweakInject.dylib</code>, so the package manager refuses to install the second one. For now you have to choose: remove ElleKit, and the tweaks that need it, to use iAuth. Progress is in <a href="{{github}}/issues/11">issue #11</a>.</p>
+<p>Older versions of iAuth shipped <code>/var/jb/usr/lib/TweakInject.dylib</code> directly, which collided with ElleKit in <code>dpkg</code>. Current builds place the fallback loader at <code>/var/jb/usr/lib/idroid-auth/TweakInject.dylib</code>, only symlink it when no injector is installed, and hook via ElleKit's <code>MSHookFunction</code> when ElleKit owns <code>TweakInject.dylib</code>. Upgrade iAuth first, then install ElleKit and restart iDroid. See <a href="{{github}}/issues/11">issue #11</a>.</p>
 </section>
 
 <section data-faq>

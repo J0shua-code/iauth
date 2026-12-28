@@ -32,6 +32,7 @@
 #endif
 
 extern "C" {
+__attribute__((visibility("default"))) int idroid_tweakinject_interpose_active(void) { return 1; }
 int bootstrap_look_up(uint32_t bp, const char *service_name, uint32_t *sp);
 int bootstrap_look_up2(uint32_t bp, const char *service_name, uint32_t *sp, pid_t target_pid, uint64_t flags);
 void *idroid_orig_xpc_create_mach(const char *name, void *targetq, uint64_t flags)

@@ -52,7 +52,7 @@ updated: 2026-12-26
 
 <section data-faq>
 <h2 id="ellekit">和 ElleKit 冲突，无法安装</h2>
-<p>两个软件包都含有 <code>/var/jb/usr/lib/TweakInject.dylib</code> 这个文件，所以包管理器会拒绝安装第二个。目前只能二选一：想用 iAuth，就要移除 ElleKit 和依赖它的插件。进展见 <a href="{{github}}/issues/11">issue #11</a>。</p>
+<p>旧版 iAuth 直接打包了 <code>/var/jb/usr/lib/TweakInject.dylib</code>，因此会和 ElleKit 发生 <code>dpkg</code> 文件冲突。新版将备用注入器移至 <code>/var/jb/usr/lib/idroid-auth/TweakInject.dylib</code>，仅在未安装其他注入器时建立软链，并在安装 ElleKit 后通过 <code>MSHookFunction</code> 共存。请先更新 iAuth，再安装 ElleKit 并重启 iDroid。详见 <a href="{{github}}/issues/11">issue #11</a>。</p>
 </section>
 
 <section data-faq>

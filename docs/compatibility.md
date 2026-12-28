@@ -7,7 +7,7 @@ This document explains the technical mechanisms `dev.idroid.ext.appleauth` uses 
 - **Software Anisette & Identity Alignment**: `idroid-anisetted` persists a schema-v2 identity (`device_id`, 20-byte `hw`, `local_user_hash`, 12-hex `store_guid`) under `/var/jb/var/db/idroid-auth/identity.json`. `AuthCompat.dylib` serves GSA Anisette across `AKNativeAnisetteService`, `AKAnisetteProvisioningService`, `AKAnisetteProvisioningController`, and `AIASSession`, aligning `X-MMe-Client-Info` and `X-Mme-Device-Id` on GSA/iCloud requests while leaving native iOS headers untouched on unrelated requests.
 - **No-SEP BAA, Keychain, Reachability & Sign-In/Sign-Out Compatibility**:
   - **BAA exemption**: Exempts processes from hardware BAA attestation (`AKDevice`, `AKStrongDeviceIdentitySigner`, `AKBAAAttestationData`).
-  - **Keychain remap**: Remaps passcode/SEP-gated Keychain attributes (`kSecAttrAccessControl` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` / `akpu`) to `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (`cku`) via both C-level `DYLD_INTERPOSE` (`SecItemAdd`/`SecItemUpdate` in `TweakInject.dylib`) and ObjC `ACDKeychain` / `ACDKeychainManager` hooks in `AuthCompat.dylib`.
+  - **Keychain remap**: Remaps passcode/SEP-gated Keychain attributes (`kSecAttrAccessControl` and `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly` / `akpu`) to `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (`cku`) via both C-level hooks (`SecItemAdd`/`SecItemUpdate` via `DYLD_INTERPOSE` in fallback `TweakInject.dylib`, or via ElleKit `MSHookFunction` in `AuthCompat.dylib` when ElleKit is installed) and ObjC `ACDKeychain` / `ACDKeychainManager` hooks in `AuthCompat.dylib`.
   - **CDP loop prevention**: Prevents non-SEP `cdpd` repair loops (`CDPDClientHandler`, `CDPDStateMachine`).
   - **Network reachability**: `AKNetworkObserver.isNetworkReachable` and `CPNetworkObserver.isNetworkReachable` are handled natively by iDroid's NECP `SystemConfig`/`DNSAgent` netagent (iDroid PR #4766) with no reachability hooks needed.
   - **Clean Sign-Out**: Unblocks Settings → Apple Account → Sign Out cleanly without `backupd`, SEP Find My Activation Lock, or FPFS ACL support in `bird`:
@@ -30,7 +30,7 @@ This document explains the technical mechanisms `dev.idroid.ext.appleauth` uses 
 
 ## 3. FairPlay Short-Circuit & App Store Browsing
 
-- **FairPlay Guard**: Because `fairplayd.H2` is disabled on iDroid, `TweakInject.dylib` short-circuits `bootstrap_look_up*` and `xpc_connection_create_mach_service` for `com.apple.fairplayd*` / `com.apple.fpsd*`, and `AuthCompat.dylib` guards `AMSFairPlayContext`, `AMSKeybag` context queries, and `SSVFairPlay*` so store processes never block on missing FairPlay daemons.
+- **FairPlay Guard**: Because `fairplayd.H2` is disabled on iDroid, `bootstrap_look_up*` and `xpc_connection_create_mach_service` for `com.apple.fairplayd*` / `com.apple.fpsd*` are short-circuited (via `DYLD_INTERPOSE` in fallback `TweakInject.dylib`, or via ElleKit `MSHookFunction` in `AuthCompat.dylib`), and `AuthCompat.dylib` guards `AMSFairPlayContext`, `AMSKeybag` context queries, and `SSVFairPlay*` so store processes never block on missing FairPlay daemons.
 - **Storefront & Media Token**:
   - Disables AppSSO and HTTP/3 on `amp-api` / `mzstatic.com`. (`NSPPrivateAccessTokenFetcher` fails fast natively once `com.apple.networkserviceproxy` is disabled upstream.)
   - Captures storefront `apiToken` responses as a fallback for `AMSMediaTokenService.fetchMediaToken`.

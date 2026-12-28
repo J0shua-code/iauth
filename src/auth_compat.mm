@@ -33,6 +33,17 @@
 #include <unistd.h>
 #include <vector>
 
+extern "C" {
+void* xpc_connection_create(const char* name, void* targetq);
+void* xpc_endpoint_create(void* connection);
+void* xpc_connection_create_from_endpoint(void* endpoint);
+void xpc_connection_set_target_queue(void* connection, void* targetq);
+void xpc_connection_set_event_handler(void* connection, void (^handler)(void* event));
+void xpc_connection_cancel(void* connection);
+void xpc_connection_resume(void* connection);
+void xpc_release(void* object);
+}
+
 @interface IDroidNoRedirectDelegate : NSObject <NSURLSessionTaskDelegate>
 @end
 
@@ -6028,6 +6039,193 @@ bool name_in(const char* name, const char* const* list, size_t count) {
   return false;
 }
 
+// --- Runtime C hooks when loaded by an external tweak injector (e.g. ElleKit) ---
+// When our fallback /var/jb/usr/lib/idroid-auth/TweakInject.dylib is active,
+// DYLD_INTERPOSE already provides these hooks and exports
+// idroid_tweakinject_interpose_active. When ElleKit owns TweakInject.dylib,
+// AuthCompat.dylib installs the same hooks via MSHookFunction so both packages
+// coexist without a dpkg file conflict.
+
+using MSHookFunctionFn = void (*)(void*, void*, void**);
+using SecItemAddFn = OSStatus (*)(CFDictionaryRef, CFTypeRef*);
+using SecItemUpdateFn = OSStatus (*)(CFDictionaryRef, CFDictionaryRef);
+using BootstrapLookUpFn = int (*)(uint32_t, const char*, uint32_t*);
+using BootstrapLookUp2Fn = int (*)(uint32_t, const char*, uint32_t*, pid_t, uint64_t);
+using XpcCreateMachFn = void* (*)(const char*, void*, uint64_t);
+
+SecItemAddFn orig_c_SecItemAdd = nullptr;
+SecItemUpdateFn orig_c_SecItemUpdate = nullptr;
+BootstrapLookUpFn orig_c_bootstrap_look_up = nullptr;
+BootstrapLookUp2Fn orig_c_bootstrap_look_up2 = nullptr;
+XpcCreateMachFn orig_c_xpc_create_mach = nullptr;
+
+static __thread int t_in_c_sec_item = 0;
+static __thread int t_in_c_fp_xpc = 0;
+
+bool is_fairplay_service_name_c(const char* name) {
+  if (!name) return false;
+  return strncmp(name, "com.apple.fairplayd", 19) == 0 ||
+         strncmp(name, "com.apple.fpsd", 14) == 0;
+}
+
+CFDictionaryRef adjust_kc_dict_c(CFDictionaryRef dict) {
+  if (!dict || CFGetTypeID(dict) != CFDictionaryGetTypeID()) return nullptr;
+  CFTypeRef ac = CFDictionaryGetValue(dict, kSecAttrAccessControl);
+  CFTypeRef acc = CFDictionaryGetValue(dict, kSecAttrAccessible);
+  bool need = false;
+  if (ac != nullptr) {
+    need = true;
+  } else if (acc != nullptr && CFGetTypeID(acc) == CFStringGetTypeID() &&
+             CFEqual(acc, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly)) {
+    need = true;
+  }
+  if (!need) return nullptr;
+  CFMutableDictionaryRef copy = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, dict);
+  if (!copy) return nullptr;
+  if (ac != nullptr) CFDictionaryRemoveValue(copy, kSecAttrAccessControl);
+  CFDictionarySetValue(copy, kSecAttrAccessible, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly);
+  return copy;
+}
+
+OSStatus c_hook_SecItemAdd(CFDictionaryRef attributes, CFTypeRef* result) {
+  SecItemAddFn orig = orig_c_SecItemAdd;
+  if (!orig) return errSecUnimplemented;
+  if (t_in_c_sec_item == 0) {
+    CFDictionaryRef adj = adjust_kc_dict_c(attributes);
+    if (adj) {
+      t_in_c_sec_item++;
+      OSStatus st = orig(adj, result);
+      t_in_c_sec_item--;
+      CFRelease(adj);
+      return st;
+    }
+  }
+  return orig(attributes, result);
+}
+
+OSStatus c_hook_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attrs) {
+  SecItemUpdateFn orig = orig_c_SecItemUpdate;
+  if (!orig) return errSecUnimplemented;
+  if (t_in_c_sec_item == 0) {
+    CFDictionaryRef adjQ = adjust_kc_dict_c(query);
+    CFDictionaryRef adjA = adjust_kc_dict_c(attrs);
+    if (adjQ || adjA) {
+      t_in_c_sec_item++;
+      OSStatus st = orig(adjQ ? adjQ : query, adjA ? adjA : attrs);
+      t_in_c_sec_item--;
+      if (adjQ) CFRelease(adjQ);
+      if (adjA) CFRelease(adjA);
+      return st;
+    }
+  }
+  return orig(query, attrs);
+}
+
+int c_hook_bootstrap_look_up(uint32_t bp, const char* service_name, uint32_t* sp) {
+  if (is_fairplay_service_name_c(service_name)) {
+    if (sp) *sp = 0;
+    return 1102;  // BOOTSTRAP_UNKNOWN_SERVICE
+  }
+  BootstrapLookUpFn orig = orig_c_bootstrap_look_up;
+  return orig ? orig(bp, service_name, sp) : 1102;
+}
+
+int c_hook_bootstrap_look_up2(uint32_t bp, const char* service_name, uint32_t* sp,
+                              pid_t target_pid, uint64_t flags) {
+  if (is_fairplay_service_name_c(service_name)) {
+    if (sp) *sp = 0;
+    return 1102;  // BOOTSTRAP_UNKNOWN_SERVICE
+  }
+  BootstrapLookUp2Fn orig = orig_c_bootstrap_look_up2;
+  return orig ? orig(bp, service_name, sp, target_pid, flags) : 1102;
+}
+
+void* c_hook_xpc_create_mach(const char* name, void* targetq, uint64_t flags) {
+  if (t_in_c_fp_xpc == 0 && is_fairplay_service_name_c(name)) {
+    t_in_c_fp_xpc++;
+    void* client = nullptr;
+    void* listener = xpc_connection_create(nullptr, nullptr);
+    if (listener) {
+      void* ep = xpc_endpoint_create(listener);
+      if (ep) {
+        client = xpc_connection_create_from_endpoint(ep);
+        if (client && targetq) xpc_connection_set_target_queue(client, targetq);
+        xpc_release(ep);
+      }
+      xpc_connection_set_event_handler(listener, ^(void*) {});
+      xpc_connection_cancel(listener);
+      xpc_connection_resume(listener);
+      xpc_release(listener);
+    }
+    t_in_c_fp_xpc--;
+    if (client) return client;
+  }
+  XpcCreateMachFn orig = orig_c_xpc_create_mach;
+  return orig ? orig(name, targetq, flags) : nullptr;
+}
+
+MSHookFunctionFn find_ms_hook_function() {
+  void* sym = dlsym(RTLD_DEFAULT, "MSHookFunction");
+  if (sym) return reinterpret_cast<MSHookFunctionFn>(sym);
+  static const char* const kHookLibs[] = {
+      "/var/jb/usr/lib/libellekit.dylib",
+      "/var/jb/usr/lib/libsubstrate.dylib",
+      "/var/jb/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate",
+  };
+  for (const char* path : kHookLibs) {
+    void* handle = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+    if (handle) {
+      sym = dlsym(handle, "MSHookFunction");
+      if (sym) return reinterpret_cast<MSHookFunctionFn>(sym);
+    }
+  }
+  return nullptr;
+}
+
+void install_c_hooks_if_needed(bool wants_kc, bool wants_fp) {
+  if (!wants_kc && !wants_fp) return;
+  if (dlsym(RTLD_DEFAULT, "idroid_tweakinject_interpose_active") != nullptr) {
+    logf("C hooks active via fallback TweakInject.dylib (DYLD_INTERPOSE)");
+    return;
+  }
+  MSHookFunctionFn hook_fn = find_ms_hook_function();
+  if (!hook_fn) {
+    logf("warning: no fallback TweakInject or MSHookFunction (ElleKit) found; C hooks skipped");
+    return;
+  }
+  int hooked = 0;
+  if (wants_kc) {
+    if (void* sym = dlsym(RTLD_DEFAULT, "SecItemAdd")) {
+      hook_fn(sym, reinterpret_cast<void*>(&c_hook_SecItemAdd),
+              reinterpret_cast<void**>(&orig_c_SecItemAdd));
+      hooked++;
+    }
+    if (void* sym = dlsym(RTLD_DEFAULT, "SecItemUpdate")) {
+      hook_fn(sym, reinterpret_cast<void*>(&c_hook_SecItemUpdate),
+              reinterpret_cast<void**>(&orig_c_SecItemUpdate));
+      hooked++;
+    }
+  }
+  if (wants_fp) {
+    if (void* sym = dlsym(RTLD_DEFAULT, "bootstrap_look_up")) {
+      hook_fn(sym, reinterpret_cast<void*>(&c_hook_bootstrap_look_up),
+              reinterpret_cast<void**>(&orig_c_bootstrap_look_up));
+      hooked++;
+    }
+    if (void* sym = dlsym(RTLD_DEFAULT, "bootstrap_look_up2")) {
+      hook_fn(sym, reinterpret_cast<void*>(&c_hook_bootstrap_look_up2),
+              reinterpret_cast<void**>(&orig_c_bootstrap_look_up2));
+      hooked++;
+    }
+    if (void* sym = dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service")) {
+      hook_fn(sym, reinterpret_cast<void*>(&c_hook_xpc_create_mach),
+              reinterpret_cast<void**>(&orig_c_xpc_create_mach));
+      hooked++;
+    }
+  }
+  logf("installed %d C hooks via MSHookFunction (kc=%d fp=%d)", hooked, wants_kc, wants_fp);
+}
+
 }  // namespace
 
 __attribute__((constructor))
@@ -6045,9 +6243,16 @@ static void auth_compat_init(void) {
       "storekitd", "jetpackassetd", "MobileStore", "Weather", "weatherd",
       "WeatherWidget", "Stocks", "Music", "accountsd",
   };
+  static const char* const kKcProcs[] = {
+      "akd", "accountsd", "appleaccountd", "cdpd", "cloudd", "apsd",
+      "ind", "identityservicesd", "familycircled", "Preferences",
+      "AppStore", "appstored", "amsaccountsd", "itunesstored", "amsengagementd",
+      "storekitd", "jetpackassetd", "MobileStore", "Setup", "PurpleBuddy",
+  };
 
   g_is_auth_proc = name_in(g_proc, kAuthProcs, sizeof(kAuthProcs) / sizeof(kAuthProcs[0]));
   g_is_store_proc = name_in(g_proc, kStoreProcs, sizeof(kStoreProcs) / sizeof(kStoreProcs[0]));
+  bool is_kc_proc = name_in(g_proc, kKcProcs, sizeof(kKcProcs) / sizeof(kKcProcs[0]));
   g_is_appstore = (strcmp(g_proc, "AppStore") == 0);
   g_is_appstored = (strcmp(g_proc, "appstored") == 0);
   g_is_installd = (strcmp(g_proc, "installd") == 0);
@@ -6072,6 +6277,7 @@ static void auth_compat_init(void) {
        IDROID_PKG_VERSION, getpid(), getuid(), g_is_auth_proc, g_is_store_proc, g_is_akd,
        g_storefront ? g_storefront.UTF8String : "none");
 
+  install_c_hooks_if_needed(is_kc_proc, g_is_store_proc);
   install_all_hooks();
   if (!g_is_mad) {
     hook_method("NSBundle", "load", false, (IMP)hook_bundle_load, (IMP*)&orig_bundle_load);
